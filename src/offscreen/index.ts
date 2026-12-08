@@ -247,6 +247,7 @@ interface StreamBlock {
 
 interface StreamState {
   active: boolean;
+  initialized: boolean;
   isPaused: boolean;
   epoch: number;
   textBuffer: StreamBlock[];
@@ -261,6 +262,7 @@ interface StreamState {
 
 const stream: StreamState = {
   active: false,
+  initialized: false,
   isPaused: false,
   epoch: 0,
   textBuffer: [],
@@ -272,6 +274,8 @@ const stream: StreamState = {
   synthesizing: false,
   schedulerIndex: 0
 };
+
+let initStreamPromise: Promise<void> | null = null;
 
 // ── Scheduler callbacks ────────────────────────────────────────────────────
 
@@ -343,13 +347,11 @@ function applySettings(settings?: Settings | null): void {
   if (!Number.isNaN(newSpeed) && newSpeed > 0) {
     setPlaybackRate(newSpeed);
     if (pb.active) pb.speed = newSpeed;
-    if (stream.active) stream.settings.speed = newSpeed;
+    stream.settings.speed = newSpeed;
   }
-  if (stream.active) {
-    if (settings.defaultVoice) stream.settings.voice = resolveVoiceForModel('kokoro', settings.defaultVoice);
-    if (settings.defaultModel) stream.settings.model = settings.defaultModel;
-    stream.settings.useGPU = settings.executionProvider === 'webgpu';
-  }
+  if (settings.defaultVoice) stream.settings.voice = resolveVoiceForModel('kokoro', settings.defaultVoice);
+  if (settings.defaultModel) stream.settings.model = settings.defaultModel;
+  stream.settings.useGPU = settings.executionProvider === 'webgpu';
 }
 
 chrome.runtime.onMessage.addListener((message) => {
@@ -540,6 +542,11 @@ chrome.runtime.onMessage.addListener((message) => {
     hasAnnouncedPlaying = false;
     toPopup(MSG.STATUS_PLAYING);
     toContent(MSG.STATUS_PLAYING);
+    if (!stream.initialized && !initStreamPromise) {
+      initStreamPromise = initStream().finally(() => {
+        initStreamPromise = null;
+      });
+    }
     return;
   }
 
@@ -580,8 +587,13 @@ chrome.runtime.onMessage.addListener((message) => {
 async function handleStreamBuffer(block: StreamBlock): Promise<void> {
   if (!block || !block.text) return;
 
-  if (!stream.active) {
-    await initStream();
+  if (initStreamPromise) {
+    await initStreamPromise;
+  } else if (!stream.active || !stream.initialized) {
+    initStreamPromise = initStream().finally(() => {
+      initStreamPromise = null;
+    });
+    await initStreamPromise;
   }
 
   // If incoming block has a newer epoch than our state, advance to it
@@ -615,6 +627,7 @@ async function handleStreamBuffer(block: StreamBlock): Promise<void> {
 async function initStream(): Promise<void> {
   log('offscreen', 'log', '=== STREAM START ===');
   stream.active = true;
+  stream.initialized = true;
   stream.isPaused = false;
   stream.ended = false;
   stream.synthesizing = false;
@@ -742,6 +755,7 @@ function finishStream(): void {
   setModuleStatus('offscreen', 'idle');
   toContent(MSG.CLEAR_HIGHLIGHTS);
   stream.active = false;
+  stream.initialized = false;
 }
 
 function stopStream(): void {
@@ -749,6 +763,7 @@ function stopStream(): void {
   stream.epoch++;
   clearWorkerQueue();
   stream.active = false;
+  stream.initialized = false;
   stream.isPaused = false;
   stream.textBuffer = [];
   stream.audioQueue = [];
