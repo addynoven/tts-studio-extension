@@ -3,7 +3,7 @@
  * Wires together all popup components with unified storage and UI state.
  */
 
-import { MSG } from '../shared/constants.js';
+import { MSG, resolveVoiceForModel } from '../shared/constants.js';
 import { initModelTabs, setActiveModel, getActiveModel } from './components/model-tabs.js';
 import { populateVoices, getSelectedVoice, setSelectedVoice, onVoiceChange } from './components/voice-selector.js';
 import { initSpeedControl, getSpeed, setSpeed } from './components/speed-control.js';
@@ -65,13 +65,21 @@ async function init(): Promise<void> {
 
   // Model tabs
   initModelTabs(async (model) => {
-    await updateSettings({ defaultModel: model });
-    await populateVoices(model, settings.defaultVoice);
+    const latest = await getSettings();
+    const candidateVoice = resolveVoiceForModel(model, latest.defaultVoice);
+    await populateVoices(model, candidateVoice);
+    const selected = getSelectedVoice() || candidateVoice;
+    await updateSettings({ defaultModel: model, defaultVoice: selected });
   });
   setActiveModel(settings.defaultModel || 'kokoro');
 
   // Voices
-  await populateVoices(getActiveModel(), settings.defaultVoice);
+  const initialModel = getActiveModel();
+  const initialVoice = resolveVoiceForModel(initialModel, settings.defaultVoice);
+  await populateVoices(initialModel, initialVoice);
+  if (initialVoice !== settings.defaultVoice) {
+    await updateSettings({ defaultVoice: getSelectedVoice() || initialVoice });
+  }
   onVoiceChange(async (voice) => {
     await updateSettings({ defaultVoice: voice });
   });
@@ -92,7 +100,10 @@ async function init(): Promise<void> {
     }
     if (newSettings.defaultModel && newSettings.defaultModel !== getActiveModel()) {
       setActiveModel(newSettings.defaultModel);
-      void populateVoices(newSettings.defaultModel, newSettings.defaultVoice);
+      void populateVoices(
+        newSettings.defaultModel,
+        resolveVoiceForModel(newSettings.defaultModel, newSettings.defaultVoice)
+      );
     }
   });
 

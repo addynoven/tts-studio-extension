@@ -89,10 +89,16 @@ export function sendToOffscreen(message: Record<string, unknown>): void {
         log('bg', 'error', 'Failed to send to offscreen:', e.message);
         recordError('bg', e.message);
       });
-    } else {
-      log('bg', 'log', 'Queueing message for offscreen:', message.type);
-      offscreenMessageQueue.push(message);
+      return;
     }
+    // The READY handshake is lost whenever Chrome evicts this service worker, while
+    // the offscreen document keeps running. A missing handshake does not mean a
+    // missing receiver, so try to deliver immediately and only queue on failure.
+    log('bg', 'log', 'sendToOffscreen direct attempt:', message.type);
+    chrome.runtime.sendMessage({ ...message, _forwarded: true }).catch((e: Error) => {
+      log('bg', 'log', 'Queueing message for offscreen:', message.type, '-', e.message);
+      offscreenMessageQueue.push(message);
+    });
   }).catch((e: Error) => {
     log('bg', 'error', 'ensureOffscreen failed:', e.message);
     recordError('bg', e.message);

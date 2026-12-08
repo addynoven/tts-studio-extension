@@ -7,7 +7,7 @@ import { MSG } from '../shared/constants.js';
 import { sendToOffscreen } from './offscreen-manager.js';
 import { speakNative, stopNative } from './native-tts.js';
 import { getSettings } from '../shared/storage.js';
-import { defaultVoiceForModel } from '../shared/constants.js';
+import { defaultVoiceForModel, resolveVoiceForModel } from '../shared/constants.js';
 import { ensureContentScript } from './content-script-injector.js';
 import { isPdfUrl, isRestrictedUrl } from '../shared/extension-url.js';
 
@@ -63,7 +63,7 @@ async function handleMenuClick(info: chrome.contextMenus.OnClickData): Promise<v
 
   const settings = await getSettings();
   const model = settings.defaultModel;
-  const voice = settings.defaultVoice || defaultVoiceForModel(model);
+  const voice = resolveVoiceForModel(model, settings.defaultVoice || defaultVoiceForModel(model));
   const speed = settings.defaultSpeed;
   const useGPU = settings.executionProvider === 'webgpu';
 

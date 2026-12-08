@@ -46,7 +46,7 @@ export interface HistoryEntry {
   totalSentences: number;
 }
 
-const DEFAULT_SETTINGS: Settings = {
+export const DEFAULT_SETTINGS: Settings = {
   defaultModel: DEFAULTS.model,
   defaultVoice: DEFAULTS.voice,
   defaultSpeed: DEFAULTS.speed,

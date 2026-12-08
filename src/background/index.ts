@@ -4,7 +4,7 @@
  * Central router forwarding messages between popup ↔ offscreen ↔ content scripts.
  */
 
-import { MSG, defaultVoiceForModel } from '../shared/constants.js';
+import { MSG, defaultVoiceForModel, resolveVoiceForModel } from '../shared/constants.js';
 import { ensureOffscreen, setOffscreenReady, sendToOffscreen } from './offscreen-manager.js';
 import { initContextMenus } from './context-menus.js';
 import { initCommands } from './commands.js';
@@ -12,7 +12,8 @@ import { initStateSync } from './state-manager.js';
 import { speakNative, stopNative, pauseNative, isNativeSpeaking, skipForwardNative, skipBackwardNative } from './native-tts.js';
 import { log } from '../shared/logger.js';
 import { setModuleStatus, recordError } from '../shared/state-tracker.js';
-import { getSettings } from '../shared/storage.js';
+import { getSettings, onSettingsChanged, updateSettings } from '../shared/storage.js';
+import { clearCachedGPUProbe, getCachedGPUProbe, setCachedGPUProbe } from '../shared/gpu.js';
 
 interface ArticleData {
   title?: string;
@@ -46,16 +47,30 @@ chrome.runtime.onInstalled.addListener(async (details) => {
 
   // Pre-warm offscreen neural engine in background after a brief delay
   setTimeout(() => {
-    sendToOffscreen({ target: 'offscreen', type: MSG.TTS_PREWARM });
+    void prewarmEngine();
   }, 1000);
 });
 
 // Pre-warm on browser startup if enabled
 chrome.runtime.onStartup?.addListener(() => {
   setTimeout(() => {
-    sendToOffscreen({ target: 'offscreen', type: MSG.TTS_PREWARM });
+    void prewarmEngine();
   }, 1000);
 });
+
+/**
+ * Pre-load the neural engine in the offscreen document.
+ * The background owns the WebGPU decision: it is the only context that can read
+ * the persisted adapter probe, and offscreen documents must not call
+ * requestAdapter() when the hardware is already known to be unusable.
+ */
+async function prewarmEngine(): Promise<void> {
+  const settings = await getSettings();
+  if (settings.defaultModel === 'native') return;
+  const cached = await getCachedGPUProbe();
+  const useGPU = settings.executionProvider === 'webgpu' && cached !== false;
+  sendToOffscreen({ target: 'offscreen', type: MSG.TTS_PREWARM, model: 'kokoro', useGPU });
+}
 
 // ── Helper: forward to active tab's content script ─────────────────────────
 
@@ -98,6 +113,23 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         sendResponse({ ok: false, error: e.message });
       });
     return true;
+  }
+
+  // ── Offscreen asks for live settings (it cannot read chrome.storage) ──
+  if (message.type === MSG.GET_SETTINGS) {
+    getSettings()
+      .then((settings) => sendResponse({ settings }))
+      .catch(() => sendResponse({ settings: null }));
+    return true;
+  }
+
+  // ── Offscreen reports no usable GPU adapter → persist it and drop to WASM ──
+  if (message.type === MSG.GPU_UNAVAILABLE) {
+    log('bg', 'warn', 'No WebGPU adapter available — switching the engine to WASM');
+    void setCachedGPUProbe(false)
+      .then(() => updateSettings({ executionProvider: 'wasm' }))
+      .catch((e: Error) => log('bg', 'error', 'Failed to switch the engine to WASM:', e.message));
+    return false;
   }
 
   // ── Streaming: BLOCK_READY from content → forward to offscreen as TTS_BUFFER ──
@@ -182,7 +214,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         type: MSG.TTS_GENERATE,
         text: message.text,
         model: 'kokoro',
-        voice: message.voice || 'af_heart',
+        voice: resolveVoiceForModel('kokoro', typeof message.voice === 'string' ? message.voice : undefined),
         speed: Number(message.speed ?? 1.0),
         useGPU: message.useGPU !== false
       });
@@ -289,6 +321,16 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     }
     return false;
   }
+});
+
+// ── Settings relay (offscreen documents cannot observe chrome.storage) ────
+
+onSettingsChanged((settings, changedKeys) => {
+  // The user explicitly selected WebGPU again — let the next load re-probe.
+  if (changedKeys.includes('settings') && settings.executionProvider === 'webgpu') {
+    void clearCachedGPUProbe();
+  }
+  sendToOffscreen({ target: 'offscreen', type: MSG.SETTINGS_CHANGED, settings });
 });
 
 log('bg', 'log', 'Background service worker initialized');

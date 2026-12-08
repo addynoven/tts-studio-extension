@@ -65,6 +65,20 @@ export function defaultVoiceForModel(model: string): string {
   return 'af_heart';
 }
 
+/**
+ * Resolve a voice ID so it is guaranteed valid for the target model.
+ * Prevents Native OS voice names (e.g. "Google UK English Female") from being passed to Kokoro.
+ */
+export function resolveVoiceForModel(model: string, voice?: string): string {
+  if (model === 'native') {
+    return voice && voice.trim() ? voice : 'default';
+  }
+  if (voice && VOICES.kokoro.some(v => v.id === voice)) {
+    return voice;
+  }
+  return DEFAULTS.voice;
+}
+
 // ── Model accent colors (for UI theming) ───────────────────────────────────
 
 export const MODEL_COLORS: Record<ModelType, string> = {
@@ -130,5 +144,10 @@ export const MSG = {
   STATUS_NEED_BLOCK: 'STATUS_NEED_BLOCK',
   OFFSCREEN_READY: 'OFFSCREEN_READY',
   HIGHLIGHT_BLOCK: 'HIGHLIGHT_BLOCK',
-  STREAM_END: 'STREAM_END'
+  STREAM_END: 'STREAM_END',
+
+  // Offscreen ↔ Background control messages
+  GET_SETTINGS: 'GET_SETTINGS',
+  SETTINGS_CHANGED: 'SETTINGS_CHANGED',
+  GPU_UNAVAILABLE: 'GPU_UNAVAILABLE'
 } as const;

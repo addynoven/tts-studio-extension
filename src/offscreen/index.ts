@@ -12,7 +12,7 @@ console.warn = (...args: unknown[]) => {
   _origConsoleWarn.apply(console, args);
 };
 
-import { MSG, defaultVoiceForModel } from '../shared/constants.js';
+import { MSG, resolveVoiceForModel } from '../shared/constants.js';
 import { splitTextIntoTTSChunks } from '../shared/sentence-splitter.js';
 import {
   enqueueChunk,
@@ -31,6 +31,7 @@ import {
   setPlaybackRate
 } from './audio/scheduler.js';
 import { loadModel, generateAudio, type TTSResult } from './tts/index.js';
+import { hasGPUAdapter, resetGPUProbe } from './tts/kokoro.js';
 import { log } from '../shared/logger.js';
 import {
   setPhase,
@@ -43,7 +44,29 @@ import {
   recordTiming,
   resetPhase
 } from '../shared/state-tracker.js';
-import { getSettings, onSettingsChanged } from '../shared/storage.js';
+import { DEFAULT_SETTINGS, type Settings } from '../shared/storage.js';
+
+// ── Settings bridge ────────────────────────────────────────────────────────
+// Offscreen documents only get chrome.runtime (“runtime API is the only extensions
+// API supported by offscreen documents”), so chrome.storage reads here would silently
+// return defaults. Ask the background router instead.
+
+/**
+ * Fetch the current settings from the background service worker.
+ * @returns Live settings, or built-in defaults when the background is unreachable.
+ */
+async function requestSettings(): Promise<Settings> {
+  try {
+    const res = (await chrome.runtime.sendMessage({
+      target: 'background',
+      type: MSG.GET_SETTINGS
+    })) as { settings?: Settings | null } | undefined;
+    if (res?.settings) return res.settings;
+  } catch {
+    // Background unreachable — fall back to defaults.
+  }
+  return DEFAULT_SETTINGS;
+}
 
 // ── Web Worker for ONNX inference ──────────────────────────────────────────
 
@@ -94,14 +117,40 @@ function postToWorker(type: string, payload: Record<string, unknown>): Promise<T
 }
 
 async function loadViaWorker(model: string, useGPU = false): Promise<void> {
+  // navigator.gpu only exists in a DOM context, so the probe has to happen here.
+  // chrome.storage does not exist in offscreen documents, so the result is reported
+  // to the background, which persists it and switches the engine to WASM.
+  if (useGPU) {
+    useGPU = await hasGPUAdapter();
+    if (!useGPU) {
+      log('offscreen', 'log', 'WebGPU unavailable on this device — falling back to WASM.');
+      toBackground(MSG.GPU_UNAVAILABLE);
+    }
+  }
   const wasmPaths = typeof chrome !== 'undefined' && chrome.runtime?.getURL
     ? chrome.runtime.getURL('transformers/')
     : undefined;
   try {
     await postToWorker('load', { model, useGPU, wasmPaths });
+    return;
   } catch (e) {
-    log('offscreen', 'warn', 'Worker load failed, falling back to direct:', (e as Error).message);
-    await loadModel(model, null, useGPU);
+    log('offscreen', 'warn', 'Worker load failed:', (e as Error).message);
+    if (!useGPU) {
+      log('offscreen', 'warn', 'Falling back to direct WASM load');
+      await loadModel(model, null, false);
+      return;
+    }
+  }
+  // A failed WebGPU session poisons transformers.js' internal session-promise cache
+  // inside the old worker, so a WASM retry there would just replay the stale GPU
+  // error. Terminate it and load the CPU/WASM engine in a brand-new worker.
+  log('offscreen', 'log', 'Retrying Kokoro load on WASM in a fresh worker');
+  terminateWorker();
+  try {
+    await postToWorker('load', { model, useGPU: false, wasmPaths });
+  } catch (e) {
+    log('offscreen', 'warn', 'Fresh-worker WASM load failed, falling back to direct:', (e as Error).message);
+    await loadModel(model, null, false);
   }
 }
 
@@ -282,26 +331,51 @@ setPlaybackCompleteCallback(() => {
 
 // ── Main message handler ───────────────────────────────────────────────────
 
+/**
+ * Apply settings forwarded by the background. The offscreen document cannot
+ * subscribe to chrome.storage changes itself, so the background relays them.
+ * @param settings Fresh settings payload; ignored when missing.
+ */
+function applySettings(settings?: Settings | null): void {
+  if (!settings) return;
+  resetGPUProbe();
+  const newSpeed = Number(settings.defaultSpeed);
+  if (!Number.isNaN(newSpeed) && newSpeed > 0) {
+    setPlaybackRate(newSpeed);
+    if (pb.active) pb.speed = newSpeed;
+    if (stream.active) stream.settings.speed = newSpeed;
+  }
+  if (stream.active) {
+    if (settings.defaultVoice) stream.settings.voice = resolveVoiceForModel('kokoro', settings.defaultVoice);
+    if (settings.defaultModel) stream.settings.model = settings.defaultModel;
+    stream.settings.useGPU = settings.executionProvider === 'webgpu';
+  }
+}
+
 chrome.runtime.onMessage.addListener((message) => {
   if (message.target !== 'offscreen') return;
   log('offscreen', 'log', 'Offscreen received target message:', message.type);
 
+  if (message.type === MSG.SETTINGS_CHANGED) {
+    applySettings(message.settings as Settings | undefined);
+    return;
+  }
+
   if (message.type === MSG.TTS_PREWARM) {
     log('offscreen', 'log', 'Pre-warming Kokoro neural engine in background...');
-    getSettings().then((settings) => {
-      const model = settings.defaultModel === 'native' ? 'native' : 'kokoro';
-      if (model === 'kokoro') {
-        const useGPU = settings.executionProvider === 'webgpu';
-        loadViaWorker('kokoro', useGPU)
-          .then(() => {
-            log('offscreen', 'log', 'Kokoro neural engine pre-warmed successfully in memory');
-            toBackground(MSG.OFFSCREEN_READY, { prewarmed: true });
-          })
-          .catch((e: Error) => {
-            log('offscreen', 'warn', 'Pre-warm background load failed:', e.message);
-          });
-      }
-    });
+    const model = message.model === 'native' ? 'native' : 'kokoro';
+    if (model === 'kokoro') {
+      // The background owns the GPU decision; only probe when it asked for WebGPU.
+      const useGPU = message.useGPU === true;
+      loadViaWorker('kokoro', useGPU)
+        .then(() => {
+          log('offscreen', 'log', 'Kokoro neural engine pre-warmed successfully in memory');
+          toBackground(MSG.OFFSCREEN_READY, { prewarmed: true });
+        })
+        .catch((e: Error) => {
+          log('offscreen', 'warn', 'Pre-warm background load failed:', e.message);
+        });
+    }
     return;
   }
 
@@ -560,10 +634,10 @@ async function initStream(): Promise<void> {
   setModuleStatus('offscreen', 'busy');
   toPopup(MSG.STATUS_GENERATING);
 
-  const settings = await getSettings();
+  const settings = await requestSettings();
   stream.settings = {
     model: settings.defaultModel || 'kokoro',
-    voice: settings.defaultVoice || defaultVoiceForModel(settings.defaultModel || 'kokoro'),
+    voice: resolveVoiceForModel('kokoro', settings.defaultVoice),
     speed: Number(settings.defaultSpeed) || 1.0,
     useGPU: settings.executionProvider === 'webgpu'
   };
@@ -696,8 +770,9 @@ async function handleGenerate({ text, model, voice, speed, useGPU }: {
   speed: number;
   useGPU: boolean;
 }): Promise<void> {
+  const resolvedVoice = resolveVoiceForModel('kokoro', voice);
   log('offscreen', 'log', '=== GENERATE START ===');
-  log('offscreen', 'log', 'Model:', model, '| Voice:', voice, '| Speed:', speed, '| GPU:', useGPU);
+  log('offscreen', 'log', 'Model:', model, '| Voice:', resolvedVoice, '| Speed:', speed, '| GPU:', useGPU);
   log('offscreen', 'log', 'Text length:', text.length, 'chars');
 
   currentGenerationId++;
@@ -750,7 +825,7 @@ async function handleGenerate({ text, model, voice, speed, useGPU }: {
     if (chunks.length === 1 && chunks[0].length <= 140) {
       log('offscreen', 'log', 'Single short chunk — direct synthesis');
       addTimelineItem({ label: 'Synthesize text', status: 'running' });
-      const inferRes = await inferViaWorker(model, chunks[0], voice, speed);
+      const inferRes = await inferViaWorker(model, chunks[0], resolvedVoice, speed);
       const { audio, sampleRate, playbackRate } = inferRes;
       const buffer = createAudioBuffer(new Float32Array(audio), sampleRate);
       chunkTexts[0] = chunks[0];
@@ -778,7 +853,7 @@ async function handleGenerate({ text, model, voice, speed, useGPU }: {
     pb.sentences = chunks;
     pb.paraMap = paraMap;
     pb.model = model;
-    pb.voice = voice;
+    pb.voice = resolvedVoice;
     pb.speed = speed;
     pb.useGPU = useGPU;
     pb.totalChunks = totalChunks;
@@ -900,18 +975,3 @@ function buildParagraphMap(originalText: string, chunks: string[]): Map<string, 
 log('offscreen', 'log', 'Offscreen document initialized');
 chrome.runtime.sendMessage({ target: 'background', type: MSG.OFFSCREEN_READY }).catch(() => {});
 console.log('[TTS Studio DEBUG] Offscreen READY message sent');
-
-// ── Live storage synchronization ──────────────────────────────────────────
-onSettingsChanged((newSettings) => {
-  const newSpeed = Number(newSettings.defaultSpeed);
-  if (!Number.isNaN(newSpeed) && newSpeed > 0) {
-    setPlaybackRate(newSpeed);
-    if (pb.active) pb.speed = newSpeed;
-    if (stream.active) stream.settings.speed = newSpeed;
-  }
-  if (stream.active) {
-    if (newSettings.defaultVoice) stream.settings.voice = newSettings.defaultVoice;
-    if (newSettings.defaultModel) stream.settings.model = newSettings.defaultModel;
-    stream.settings.useGPU = newSettings.executionProvider === 'webgpu';
-  }
-});

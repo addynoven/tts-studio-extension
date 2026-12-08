@@ -7,6 +7,53 @@
 import { KokoroTTS } from 'kokoro-js';
 import { env } from '@huggingface/transformers';
 
+/**
+ * Probe for a usable GPU adapter before committing to a WebGPU session.
+ *
+ * transformers.js caches the first (possibly rejected) session-creation promise
+ * globally (wasmInitPromise), so a failed WebGPU attempt permanently poisons every
+ * later session load in this context — including the WASM fallback, which replays
+ * the stale GPU error instead of actually loading WASM. Probing first and skipping
+ * WebGPU when no adapter exists avoids poisoning entirely.
+ *
+ * Chrome logs "No available adapters." into the extension Errors page for every
+ * failed requestAdapter() call, so the probe is memoized per document and the
+ * service worker persists the result (shared/gpu.ts) and stops asking for WebGPU
+ * on later runs. Offscreen documents cannot touch chrome.storage directly.
+ */
+let gpuProbeResult: Promise<boolean> | null = null;
+
+/**
+ * Detect whether this context can obtain a WebGPU adapter.
+ * @returns true when navigator.gpu yields an adapter.
+ */
+async function detectGPUAdapter(): Promise<boolean> {
+  try {
+    const gpu = (navigator as unknown as { gpu?: { requestAdapter: () => Promise<unknown> } }).gpu;
+    if (!gpu?.requestAdapter) return false;
+    return !!(await gpu.requestAdapter());
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Clear the memoized probe so the next load re-detects the hardware.
+ * Called when the background reports that the execution provider changed.
+ */
+export function resetGPUProbe(): void {
+  gpuProbeResult = null;
+}
+
+/**
+ * Memoized adapter probe for this document.
+ * Only called when the caller actually intends to use WebGPU.
+ */
+export function hasGPUAdapter(): Promise<boolean> {
+  gpuProbeResult ??= detectGPUAdapter();
+  return gpuProbeResult;
+}
+
 export interface TTSResult {
   audio: Float32Array;
   sampleRate: number;
@@ -170,6 +217,11 @@ export async function loadKokoro(
 
   configureWasmPaths();
 
+  if (useGPU && !(await hasGPUAdapter())) {
+    console.log('[KokoroTTS] No WebGPU adapter available, loading directly on WASM q8');
+    useGPU = false;
+  }
+
   const targetDevice = useGPU ? 'webgpu' : 'wasm';
   const targetDtype = targetDevice === 'webgpu' ? 'fp32' : 'q8';
 
@@ -214,7 +266,7 @@ export async function generateKokoro(
   speed = 1.0
 ): Promise<KokoroResult> {
   if (!kokoroInstance) {
-    await loadKokoro(null, true);
+    await loadKokoro(null, currentDevice === 'webgpu');
   }
 
   if (!kokoroInstance) {
