@@ -7,7 +7,7 @@ import { MSG, resolveVoiceForModel } from '../shared/constants.js';
 import { initModelTabs, setActiveModel, getActiveModel } from './components/model-tabs.js';
 import { populateVoices, getSelectedVoice, setSelectedVoice, onVoiceChange } from './components/voice-selector.js';
 import { initSpeedControl, getSpeed, setSpeed } from './components/speed-control.js';
-import { setStatus, updateProgress, initCopyButton } from './components/status-bar.js';
+import { setStatus, updateProgress } from './components/status-bar.js';
 import { createDebugPanel, toggleDebugPanel, addLog } from './components/debug-panel.js';
 import { setModuleStatus, setPhase, recordError } from '../shared/state-tracker.js';
 import { log } from '../shared/logger.js';
@@ -26,6 +26,7 @@ const btnStop = document.getElementById('btnStop') as HTMLButtonElement;
 const btnSelected = document.getElementById('btnSelected') as HTMLButtonElement;
 const btnOptions = document.getElementById('btnOptions') as HTMLButtonElement;
 const btnDebug = document.getElementById('btnDebug') as HTMLButtonElement;
+const btnPreview = document.getElementById('btnPreview') as HTMLButtonElement;
 const gpuToggle = document.getElementById('gpuToggle') as HTMLDivElement;
 const btnExtractArticle = document.getElementById('btnExtractArticle') as HTMLButtonElement;
 const errorActions = document.getElementById('errorActions') as HTMLDivElement;
@@ -60,10 +61,10 @@ async function init(): Promise<void> {
   // Debug toggle button
   btnDebug?.addEventListener('click', () => {
     const visible = toggleDebugPanel();
-    btnDebug.style.opacity = visible ? '1' : '0.5';
+    btnDebug.setAttribute('aria-pressed', String(visible));
   });
   document.addEventListener('debug-panel-closed', () => {
-    if (btnDebug) btnDebug.style.opacity = '0.5';
+    btnDebug?.setAttribute('aria-pressed', 'false');
   });
 
   // Restore saved settings from unified storage
@@ -116,10 +117,19 @@ async function init(): Promise<void> {
   // GPU toggle
   const isGpu = settings.executionProvider === 'webgpu';
   gpuToggle?.classList.toggle('on', isGpu);
-  gpuToggle?.addEventListener('click', async () => {
+  gpuToggle?.setAttribute('aria-checked', String(isGpu));
+  const toggleGpu = async (): Promise<void> => {
     gpuToggle.classList.toggle('on');
     const enabled = gpuToggle.classList.contains('on');
+    gpuToggle.setAttribute('aria-checked', String(enabled));
     await updateSettings({ executionProvider: enabled ? 'webgpu' : 'wasm' });
+  };
+  gpuToggle?.addEventListener('click', toggleGpu);
+  gpuToggle?.addEventListener('keydown', (e) => {
+    if (e.key === ' ' || e.key === 'Enter') {
+      e.preventDefault();
+      void toggleGpu();
+    }
   });
 
   // Text input
@@ -136,6 +146,7 @@ async function init(): Promise<void> {
   btnGenerate?.addEventListener('click', onGenerateClick);
   btnStop?.addEventListener('click', stop);
   btnSelected?.addEventListener('click', useSelectedText);
+  btnPreview?.addEventListener('click', previewVoice);
   btnExtractArticle?.addEventListener('click', onExtractArticleClick);
   btnRetry?.addEventListener('click', () => {
     errorActions.hidden = true;
@@ -144,11 +155,11 @@ async function init(): Promise<void> {
   btnUseSmall?.addEventListener('click', async () => {
     errorActions.hidden = true;
     gpuToggle?.classList.remove('on');
+    gpuToggle?.setAttribute('aria-checked', 'false');
     await updateSettings({ executionProvider: 'wasm' });
     lastStart?.();
   });
 
-  initCopyButton();
 
   // Active Tab Page Deck detection
   void updatePageDeck();
@@ -174,16 +185,16 @@ async function updatePageDeck(): Promise<void> {
   try {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     if (!tab || !tab.url) {
-      deckDomain.textContent = 'Active Tab';
-      deckTitle.textContent = 'No web page loaded';
-      if (deckStats) deckStats.textContent = 'Ready';
+      deckDomain.textContent = 'No page open';
+      deckTitle.textContent = 'Open a web page to have it read aloud';
+      if (deckStats) deckStats.textContent = '';
       return;
     }
 
     if (tab.url.startsWith('chrome://') || tab.url.startsWith('edge://') || tab.url.startsWith('chrome-extension://')) {
-      deckDomain.textContent = 'Browser System';
-      deckTitle.textContent = tab.title || 'Settings page';
-      if (deckStats) deckStats.textContent = 'Offline';
+      deckDomain.textContent = 'Browser page';
+      deckTitle.textContent = tab.title || 'Browser page';
+      if (deckStats) deckStats.textContent = 'Can’t be read aloud';
       return;
     }
 
@@ -199,7 +210,7 @@ async function updatePageDeck(): Promise<void> {
         }
       }
       deckTitle.textContent = cleanTitle;
-      if (deckStats) deckStats.textContent = 'Select text in PDF & right-click "Read with TTS Studio"';
+      if (deckStats) deckStats.textContent = 'Select text, then right-click';
       return;
     }
 
@@ -210,7 +221,7 @@ async function updatePageDeck(): Promise<void> {
       deckDomain.textContent = 'Web Page';
     }
 
-    deckTitle.textContent = tab.title || 'Web Document';
+    deckTitle.textContent = tab.title || 'Untitled page';
 
     // Estimate read time based on title or content
     try {
@@ -220,13 +231,13 @@ async function updatePageDeck(): Promise<void> {
         const mins = Math.max(1, Math.round(words / 180));
         if (deckStats) deckStats.textContent = `~${mins} min read · ${words} words`;
       } else {
-        if (deckStats) deckStats.textContent = 'Article detected';
+        if (deckStats) deckStats.textContent = '';
       }
     } catch {
-      if (deckStats) deckStats.textContent = 'Web Document';
+      if (deckStats) deckStats.textContent = '';
     }
   } catch {
-    deckDomain.textContent = 'Browser Tab';
+    deckDomain.textContent = 'This page';
     deckTitle.textContent = 'Ready to read';
   }
 }
@@ -247,14 +258,14 @@ async function extractArticle(): Promise<void> {
   lastStart = () => void extractArticle();
   errorActions.hidden = true;
   setUIState('loading');
-  setStatus('loading', 'Starting read-aloud stream...');
+  setStatus('loading', 'Getting the page ready…');
   try {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     if (!tab?.id) throw new Error('No active tab');
 
     if (isPdfUrl(tab.url)) {
       setUIState('idle');
-      setStatus('idle', 'Select text in the PDF & right-click "Read with TTS Studio"');
+      setStatus('idle', 'PDFs: select some text, then right-click and choose “Read with TTS Studio”.');
       return;
     }
 
@@ -272,12 +283,12 @@ async function extractArticle(): Promise<void> {
     // Start streaming read-aloud
     await chrome.tabs.sendMessage(tab.id, { type: MSG.STREAM_START });
     setUIState('playing');
-    setStatus('playing', 'Reading article aloud...');
+    setStatus('playing', 'Reading this page aloud');
 
   } catch (error) {
     console.error('Stream start failed:', error);
     setUIState('idle');
-    setStatus('error', 'Failed to start reading');
+    setStatus('error', 'Couldn’t start reading this page. Reload it and try again.');
   }
 }
 
@@ -291,23 +302,31 @@ function onGenerateClick(): void {
   }
 }
 
-async function generate(): Promise<void> {
-  lastStart = () => void generate();
+const PREVIEW_TEXT = 'Hi, this is how I sound. I can read any page for you.';
+
+function previewVoice(): void {
+  if (uiState !== 'idle') return;
+  void generate(PREVIEW_TEXT);
+}
+
+async function generate(textOverride?: string): Promise<void> {
+  lastStart = () => void generate(textOverride);
   errorActions.hidden = true;
-  const text = textInput ? textInput.value.trim() : '';
-  if (!text) { setStatus('idle', 'Enter some text first'); return; }
+  const text = textOverride ?? (textInput ? textInput.value.trim() : '');
+  if (!text) { setStatus('idle', 'Type or paste some text first'); return; }
   if (uiState === 'loading' || uiState === 'playing') return;
   if (uiState === 'paused') stop();
 
   setUIState('loading');
-  setStatus('loading', 'Loading model…');
+  setStatus('loading', 'Getting the voice ready…');
   setPhase('start');
 
   generationTimeout = setTimeout(() => {
     if (uiState !== 'idle') {
       log('popup', 'warn', 'Generation timed out after ' + GENERATION_TIMEOUT_MS + 'ms');
       setUIState('idle');
-      setStatus('error', 'Timed out — model may be stuck. Try again.');
+      setStatus('error', 'This is taking too long. Try again, or use the faster small model.');
+      errorActions.hidden = false;
       setPhase('error', { message: 'Generation timeout' });
     }
   }, GENERATION_TIMEOUT_MS);
@@ -374,10 +393,10 @@ async function useSelectedText(): Promise<void> {
       }
       generate();
     } else {
-      setStatus('idle', 'No text selected on page');
+      setStatus('idle', 'Highlight some text on the page first.');
     }
   } catch {
-    setStatus('error', 'Cannot read page — try reloading it');
+    setStatus('error', 'Can’t read this page. Reload it and try again.');
   }
 }
 
@@ -387,17 +406,17 @@ function setUIState(state: UIState): void {
   uiState = state;
   clearGenerationTimeout();
 
-  const playIcon = `<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>`;
-  const pauseIcon = `<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16"></rect><rect x="14" y="4" width="4" height="16"></rect></svg>`;
+  const playIcon = `<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>`;
+  const pauseIcon = `<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16"></rect><rect x="14" y="4" width="4" height="16"></rect></svg>`;
 
   switch (state) {
     case 'idle':
       if (btnExtractArticle) {
-        btnExtractArticle.innerHTML = `${playIcon} <span>Read Article</span>`;
+        btnExtractArticle.innerHTML = `${playIcon} <span>Read this page</span>`;
         btnExtractArticle.disabled = false;
       }
       if (btnGenerate) {
-        btnGenerate.innerHTML = `${playIcon} <span>Synthesize Text</span>`;
+        btnGenerate.innerHTML = `${playIcon} <span>Read this text</span>`;
         btnGenerate.disabled = false;
       }
       if (btnStop) btnStop.disabled = true;
@@ -471,7 +490,7 @@ function handleMessages(message: Record<string, unknown>): boolean {
       break;
     case MSG.STATUS_DONE:
       setUIState('idle');
-      setStatus('ready', 'Done ✓');
+      setStatus('ready', 'Finished');
       setPhase('done');
       setTimeout(() => {
         if (uiState === 'idle') setStatus('idle', 'Ready');
@@ -479,7 +498,7 @@ function handleMessages(message: Record<string, unknown>): boolean {
       break;
     case MSG.STATUS_ERROR:
       setUIState('idle');
-      setStatus('error', `Error: ${message.error}`);
+      setStatus('error', `Something went wrong: ${message.error}`);
       recordError('popup', String(message.error || 'Unknown error'));
       setPhase('error', { message: String(message.error || 'Unknown error') });
       errorActions.hidden = !lastStart;

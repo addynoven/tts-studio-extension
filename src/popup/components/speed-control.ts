@@ -1,10 +1,10 @@
 /**
- * Speed control component with discrete pills and fine slider.
+ * Speed control: slider with a live value readout and a reset-to-1× button.
  */
 
 const speedSlider = document.getElementById('speedSlider') as HTMLInputElement | null;
 const speedVal = document.getElementById('speedVal') as HTMLSpanElement | null;
-const speedPills = document.querySelectorAll<HTMLButtonElement>('.speed-pill');
+const speedReset = document.getElementById('btnSpeedReset') as HTMLButtonElement | null;
 
 /**
  * Initialize speed control.
@@ -22,15 +22,10 @@ export function initSpeedControl(initialValue: number | null, onChange: (speed: 
     onChange(v);
   });
 
-  speedPills.forEach((pill) => {
-    pill.addEventListener('click', () => {
-      const v = parseFloat(pill.dataset.speed || '1.0');
-      if (!Number.isNaN(v)) {
-        if (speedSlider) speedSlider.value = String(v);
-        updateDisplay(v);
-        onChange(v);
-      }
-    });
+  speedReset?.addEventListener('click', () => {
+    if (speedSlider) speedSlider.value = '1';
+    updateDisplay(1);
+    onChange(1);
   });
 }
 
@@ -38,14 +33,7 @@ function updateDisplay(v: number): void {
   if (speedVal) {
     speedVal.textContent = v.toFixed(2).replace(/0$/, '') + '×';
   }
-  speedPills.forEach((pill) => {
-    const pillSpeed = parseFloat(pill.dataset.speed || '0');
-    if (Math.abs(pillSpeed - v) < 0.04) {
-      pill.classList.add('active');
-    } else {
-      pill.classList.remove('active');
-    }
-  });
+  if (speedReset) speedReset.disabled = Math.abs(v - 1) < 0.01;
 }
 
 /**
@@ -56,7 +44,7 @@ export function getSpeed(): number {
 }
 
 /**
- * Programmatically update speed slider, label, and active pill.
+ * Programmatically update speed slider and label.
  */
 export function setSpeed(v: number): void {
   if (speedSlider && !Number.isNaN(v) && v > 0) {
