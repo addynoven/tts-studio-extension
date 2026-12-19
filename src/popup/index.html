@@ -149,6 +149,12 @@
     </details>
   </main>
 
+  <!-- Error recovery (shown only after a failed model load / synthesis) -->
+  <div class="error-actions" id="errorActions" hidden>
+    <button class="btn-link" id="btnRetry" type="button">Retry</button>
+    <button class="btn-link" id="btnUseSmall" type="button" title="Smaller download, runs on the CPU">Use faster small model</button>
+  </div>
+
   <!-- Status Bar -->
   <footer class="status-bar">
     <div class="status-indicator">

@@ -576,6 +576,29 @@ textarea::placeholder {
   display: flex;
 }
 
+/* ── Error recovery actions ─────────────────────────────────────────── */
+.error-actions {
+  display: flex;
+  gap: 8px;
+  padding: 8px 16px 0;
+  background: var(--surface);
+}
+
+.error-actions[hidden] { display: none; }
+
+.btn-link {
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  color: var(--text);
+  font-size: 10.5px;
+  font-family: var(--mono);
+  padding: 4px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.btn-link:hover { border-color: var(--accent); }
+
 /* ── Status Bar & Footer ────────────────────────────────────────────── */
 .status-bar {
   border-top: 1px solid var(--border);

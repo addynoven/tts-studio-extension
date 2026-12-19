@@ -4,19 +4,19 @@
  * 100% offline, privacy-first, producing 24kHz studio-grade neural speech.
  */
 
-import { loadKokoro, generateKokoro, type KokoroResult, type TTSResult } from './kokoro.js';
+import { loadKokoro, generateKokoro, type KokoroResult, type TTSResult, type LoadProgress } from './kokoro.js';
 
-export type { TTSResult, KokoroResult };
+export type { TTSResult, KokoroResult, LoadProgress };
 
 /**
  * Load Kokoro-82M model.
  * @param _model - Model identifier (defaults to 'kokoro')
- * @param onProgress - (percent) => void
+ * @param onProgress - download progress callback
  * @param useGPU - try WebGPU first
  */
 export async function loadModel(
   _model = 'kokoro',
-  onProgress?: ((pct: number) => void) | null,
+  onProgress?: ((p: LoadProgress) => void) | null,
   useGPU = true
 ): Promise<void> {
   await loadKokoro(onProgress, useGPU);
