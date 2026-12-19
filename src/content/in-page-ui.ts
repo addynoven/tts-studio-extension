@@ -59,22 +59,28 @@ export function showReloadToast(): void {
 /**
  * Display a temporary floating toast message on the page.
  */
-export function showInPageToast(message: string): void {
-  const existing = document.getElementById('tts-studio-mini-toast');
-  if (existing) existing.remove();
-
-  const toast = document.createElement('div');
-  toast.id = 'tts-studio-mini-toast';
-  toast.className = 'tts-studio-reload-toast';
-  toast.style.background = '#0f172a';
-  toast.style.border = '1px solid rgba(255, 255, 255, 0.15)';
-  toast.style.bottom = '80px';
-  toast.innerHTML = `<span>${message}</span>`;
-  document.body.appendChild(toast);
-  setTimeout(() => {
-    toast.style.opacity = '0';
-    setTimeout(() => toast.remove(), 300);
-  }, 3000);
+export function showInPageToast(message: string, durationMs = 3000): void {
+  // Reuse the element so rapid progress updates change the text without flicker.
+  let toast = document.getElementById('tts-studio-mini-toast') as (HTMLDivElement & { _hideTimer?: ReturnType<typeof setTimeout> }) | null;
+  if (toast) {
+    clearTimeout(toast._hideTimer);
+    toast.style.opacity = '';
+  } else {
+    toast = document.createElement('div');
+    toast.id = 'tts-studio-mini-toast';
+    toast.className = 'tts-studio-reload-toast';
+    toast.style.background = '#0f172a';
+    toast.style.border = '1px solid rgba(255, 255, 255, 0.15)';
+    toast.style.bottom = '80px';
+    toast.appendChild(document.createElement('span'));
+    document.body.appendChild(toast);
+  }
+  toast.firstElementChild!.textContent = message;
+  const el = toast;
+  el._hideTimer = setTimeout(() => {
+    el.style.opacity = '0';
+    setTimeout(() => el.remove(), 300);
+  }, durationMs);
 }
 
 /**

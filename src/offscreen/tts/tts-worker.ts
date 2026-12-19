@@ -42,7 +42,7 @@ self.onmessage = async (e: MessageEvent<{ id: number; type: string; [key: string
     try {
       const { model, useGPU, wasmPaths } = payload as unknown as WorkerLoadPayload;
       configureWasmPaths(wasmPaths);
-      await loadModel(model, null, useGPU !== false);
+      await loadModel(model, (progress) => self.postMessage({ type: 'progress', id, ...progress }), useGPU !== false);
       self.postMessage({ type: 'loaded', id });
     } catch (err) {
       self.postMessage({ type: 'error', id, error: (err as Error).message });

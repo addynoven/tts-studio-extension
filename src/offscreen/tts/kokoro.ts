@@ -23,6 +23,40 @@ import { env } from '@huggingface/transformers';
  */
 let gpuProbeResult: Promise<boolean> | null = null;
 
+const GPU_PROBE_TIMEOUT_MS = 5_000;
+/** A model load that reports no progress for this long is considered stuck. */
+const LOAD_STALL_TIMEOUT_MS = 90_000;
+
+/**
+ * Reject if `promise` does not settle within `ms`.
+ */
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout>;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label} timed out after ${Math.round(ms / 1000)}s`)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+/**
+ * Run a model load, rejecting when it makes no progress for LOAD_STALL_TIMEOUT_MS.
+ * `touch` must be called whenever the loader reports progress.
+ */
+function withStallWatchdog<T>(start: (touch: () => void) => Promise<T>, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout>;
+  let rejectStall: (e: Error) => void = () => {};
+  const stalled = new Promise<never>((_, reject) => { rejectStall = reject; });
+  const arm = () => {
+    clearTimeout(timer);
+    timer = setTimeout(
+      () => rejectStall(new Error(`${label} stalled: no progress for ${Math.round(LOAD_STALL_TIMEOUT_MS / 1000)}s`)),
+      LOAD_STALL_TIMEOUT_MS
+    );
+  };
+  arm();
+  return Promise.race([start(arm), stalled]).finally(() => clearTimeout(timer));
+}
+
 /**
  * Detect whether this context can obtain a WebGPU adapter.
  * @returns true when navigator.gpu yields an adapter.
@@ -31,7 +65,10 @@ async function detectGPUAdapter(): Promise<boolean> {
   try {
     const gpu = (navigator as unknown as { gpu?: { requestAdapter: () => Promise<unknown> } }).gpu;
     if (!gpu?.requestAdapter) return false;
-    return !!(await gpu.requestAdapter());
+    // requestAdapter() can hang forever on some browser/driver combinations (seen in
+    // Brave on Linux). Treat a hang like "no adapter" so the engine drops to WASM.
+    const adapter = await withTimeout(gpu.requestAdapter(), GPU_PROBE_TIMEOUT_MS, 'WebGPU adapter probe');
+    return !!adapter;
   } catch {
     return false;
   }
@@ -209,12 +246,62 @@ export interface KokoroResult extends TTSResult {
  * On modern GPUs (like RTX 3060), fp32 executes in <100ms per sentence with studio quality.
  * If WebGPU is unavailable or unsupported, it cleanly falls back to WASM with dtype: 'q8'.
  */
-export async function loadKokoro(
-  onProgress?: ((pct: number) => void) | null,
+let loadInFlight: Promise<void> | null = null;
+
+export function loadKokoro(
+  onProgress?: ((p: LoadProgress) => void) | null,
   useGPU = true
 ): Promise<void> {
-  if (kokoroInstance) return;
+  if (kokoroInstance) return Promise.resolve();
+  // Prewarm, stream start and generate can all ask for the model at once. Share one
+  // load so the 325 MB model is downloaded and initialised a single time.
+  loadInFlight ??= doLoadKokoro(onProgress, useGPU).finally(() => { loadInFlight = null; });
+  return loadInFlight;
+}
 
+/** Aggregate model-download progress across all files being fetched. */
+export interface LoadProgress {
+  percent: number;
+  loadedBytes: number;
+  totalBytes: number;
+}
+
+async function fromPretrained(
+  device: 'webgpu' | 'wasm',
+  dtype: 'fp32' | 'q8',
+  onProgress?: ((p: LoadProgress) => void) | null
+): Promise<KokoroTTS> {
+  const files = new Map<string, { loaded: number; total: number }>();
+  return withStallWatchdog(
+    (touch) => KokoroTTS.from_pretrained(MODEL_ID, {
+      dtype,
+      device,
+      progress_callback: (progress: { status: string; file?: string; loaded?: number; total?: number }) => {
+        touch();
+        // Only real downloads report 'progress'; cache hits must not look like a download.
+        if (!onProgress || progress.status !== 'progress' || typeof progress.total !== 'number') return;
+        files.set(progress.file ?? '', { loaded: progress.loaded ?? 0, total: progress.total });
+        let loadedBytes = 0;
+        let totalBytes = 0;
+        for (const f of files.values()) {
+          loadedBytes += f.loaded;
+          totalBytes += f.total;
+        }
+        onProgress({
+          percent: totalBytes > 0 ? Math.round((loadedBytes / totalBytes) * 100) : 0,
+          loadedBytes,
+          totalBytes
+        });
+      }
+    }),
+    `Kokoro ${device} model load`
+  );
+}
+
+async function doLoadKokoro(
+  onProgress?: ((p: LoadProgress) => void) | null,
+  useGPU = true
+): Promise<void> {
   configureWasmPaths();
 
   if (useGPU && !(await hasGPUAdapter())) {
@@ -226,29 +313,13 @@ export async function loadKokoro(
   const targetDtype = targetDevice === 'webgpu' ? 'fp32' : 'q8';
 
   try {
-    kokoroInstance = await KokoroTTS.from_pretrained(MODEL_ID, {
-      dtype: targetDtype,
-      device: targetDevice,
-      progress_callback: (progress: { status: string; progress?: number }) => {
-        if (onProgress && typeof progress.progress === 'number') {
-          onProgress(Math.round(progress.progress * 100));
-        }
-      }
-    });
+    kokoroInstance = await fromPretrained(targetDevice, targetDtype, onProgress);
     hookKokoroModel(kokoroInstance);
     currentDevice = targetDevice;
   } catch (err) {
     if (targetDevice === 'webgpu') {
       console.warn('[KokoroTTS] WebGPU failed, falling back to WASM q8:', err);
-      kokoroInstance = await KokoroTTS.from_pretrained(MODEL_ID, {
-        dtype: 'q8',
-        device: 'wasm',
-        progress_callback: (progress: { status: string; progress?: number }) => {
-          if (onProgress && typeof progress.progress === 'number') {
-            onProgress(Math.round(progress.progress * 100));
-          }
-        }
-      });
+      kokoroInstance = await fromPretrained('wasm', 'q8', onProgress);
       hookKokoroModel(kokoroInstance);
       currentDevice = 'wasm';
     } else {

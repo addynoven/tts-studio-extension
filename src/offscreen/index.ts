@@ -78,8 +78,12 @@ const pending = new Map<number, { resolve: (val: TTSResult | { loaded: true }) =
 function getWorker(): Worker {
   if (!worker) {
     worker = new Worker(WORKER_URL, { type: 'module' });
-    worker.onmessage = (e: MessageEvent<{ id: number; type: string; error?: string; audio?: Float32Array; sampleRate?: number; playbackRate?: number }>) => {
+    worker.onmessage = (e: MessageEvent<{ id: number; type: string; error?: string; percent?: number; loadedBytes?: number; totalBytes?: number; audio?: Float32Array; sampleRate?: number; playbackRate?: number }>) => {
       const { id, type, error, ...result } = e.data;
+      if (type === 'progress') {
+        reportLoadProgress(result.loadedBytes ?? 0, result.totalBytes ?? 0);
+        return;
+      }
       const p = pending.get(id);
       if (!p) return;
       pending.delete(id);
@@ -100,6 +104,32 @@ function getWorker(): Worker {
   return worker;
 }
 
+// Model-download progress, relayed to the popup and the active page so a slow
+// first-time download (~325 MB) is visible instead of looking like a silent hang.
+let lastReportedLoadPercent = -1;
+let loadStartedAt = 0;
+
+function reportLoadProgress(loadedBytes: number, totalBytes: number): void {
+  if (totalBytes <= 0) return;
+  const percent = Math.min(100, Math.round((loadedBytes / totalBytes) * 100));
+  if (percent === lastReportedLoadPercent) return;
+  if (lastReportedLoadPercent === -1) loadStartedAt = performance.now();
+  lastReportedLoadPercent = percent;
+
+  const elapsedSec = (performance.now() - loadStartedAt) / 1000;
+  const etaSec = elapsedSec > 3 && loadedBytes > 0
+    ? Math.round((elapsedSec * (totalBytes - loadedBytes)) / loadedBytes)
+    : null;
+  const payload = { percent, loadedBytes, totalBytes, etaSec };
+  toPopup(MSG.STATUS_PROGRESS, payload);
+  toContent(MSG.STATUS_PROGRESS, payload);
+  if (percent >= 100) {
+    // Download finished; the engine is now compiling the model for the GPU/CPU.
+    toPopup(MSG.STATUS_MODEL_LOADING, { stage: 'initializing' });
+    toContent(MSG.STATUS_MODEL_LOADING, { stage: 'initializing' });
+  }
+}
+
 function clearWorkerQueue(): void {
   if (worker) {
     try {
@@ -116,7 +146,21 @@ function postToWorker(type: string, payload: Record<string, unknown>): Promise<T
   });
 }
 
+/**
+ * Load the engine in the worker, announcing "ready" if a download/initialisation
+ * was reported so the popup and page do not stay on "Loading voice…".
+ */
 async function loadViaWorker(model: string, useGPU = false): Promise<void> {
+  await loadViaWorkerImpl(model, useGPU);
+  if (lastReportedLoadPercent !== -1) {
+    lastReportedLoadPercent = -1;
+    toPopup(MSG.STATUS_MODEL_LOADING, { stage: 'ready' });
+    toContent(MSG.STATUS_MODEL_LOADING, { stage: 'ready' });
+  }
+}
+
+async function loadViaWorkerImpl(model: string, useGPU = false): Promise<void> {
+  lastReportedLoadPercent = -1;
   // navigator.gpu only exists in a DOM context, so the probe has to happen here.
   // chrome.storage does not exist in offscreen documents, so the result is reported
   // to the background, which persists it and switches the engine to WASM.
@@ -194,6 +238,12 @@ function toBackground(type: string, extra: Record<string, unknown> = {}): void {
 
 function toContent(type: string, extra: Record<string, unknown> = {}): void {
   chrome.runtime.sendMessage({ target: 'content', type, ...extra }).catch(() => {});
+}
+
+/** Surface a failure to both the popup and the page (the popup is usually closed). */
+function reportPlaybackError(error: string): void {
+  toPopup(MSG.STATUS_ERROR, { error });
+  toContent(MSG.STATUS_ERROR, { error });
 }
 
 // ── State ──────────────────────────────────────────────────────────────────
@@ -406,7 +456,7 @@ chrome.runtime.onMessage.addListener((message) => {
         recordError('offscreen', e.message);
         setPhase('error', { message: e.message });
         setModuleStatus('offscreen', 'error');
-        toPopup(MSG.STATUS_ERROR, { error: e.message });
+        reportPlaybackError(e.message);
       })
       .finally(() => {
         if (!pb.active && !stream.active) {
@@ -662,6 +712,7 @@ async function initStream(): Promise<void> {
     log('offscreen', 'error', 'Stream init failed:', (e as Error).message);
     recordError('offscreen', (e as Error).message);
     stopStream();
+    reportPlaybackError((e as Error).message);
   }
 }
 
@@ -883,7 +934,7 @@ async function handleGenerate({ text, model, voice, speed, useGPU }: {
     log('offscreen', 'error', 'Top-level generate failed:', (e as Error).message);
     recordError('offscreen', (e as Error).message);
     setPhase('error', { message: (e as Error).message });
-    toPopup(MSG.STATUS_ERROR, { error: (e as Error).message });
+    reportPlaybackError((e as Error).message);
     pb.active = false;
     throw e;
   }

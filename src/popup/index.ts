@@ -14,6 +14,7 @@ import { log } from '../shared/logger.js';
 import type { LogEntry } from '../shared/logger.js';
 import { getSettings, updateSettings, onSettingsChanged } from '../shared/storage.js';
 import { isPdfUrl } from '../shared/extension-url.js';
+import { formatDownloadStatus } from '../shared/load-progress.js';
 
 // ── DOM refs ───────────────────────────────────────────────────────────────
 
@@ -27,6 +28,9 @@ const btnOptions = document.getElementById('btnOptions') as HTMLButtonElement;
 const btnDebug = document.getElementById('btnDebug') as HTMLButtonElement;
 const gpuToggle = document.getElementById('gpuToggle') as HTMLDivElement;
 const btnExtractArticle = document.getElementById('btnExtractArticle') as HTMLButtonElement;
+const errorActions = document.getElementById('errorActions') as HTMLDivElement;
+const btnRetry = document.getElementById('btnRetry') as HTMLButtonElement;
+const btnUseSmall = document.getElementById('btnUseSmall') as HTMLButtonElement;
 
 // ── State ──────────────────────────────────────────────────────────────────
 
@@ -34,6 +38,8 @@ type UIState = 'idle' | 'loading' | 'playing' | 'paused';
 
 let uiState: UIState = 'idle';
 let generationTimeout: ReturnType<typeof setTimeout> | null = null;
+/** Re-runs the action the user last started; used by the Retry button. */
+let lastStart: (() => void) | null = null;
 const GENERATION_TIMEOUT_MS = 60000; // 60s safety timeout
 
 // ── Init ───────────────────────────────────────────────────────────────────
@@ -131,6 +137,16 @@ async function init(): Promise<void> {
   btnStop?.addEventListener('click', stop);
   btnSelected?.addEventListener('click', useSelectedText);
   btnExtractArticle?.addEventListener('click', onExtractArticleClick);
+  btnRetry?.addEventListener('click', () => {
+    errorActions.hidden = true;
+    lastStart?.();
+  });
+  btnUseSmall?.addEventListener('click', async () => {
+    errorActions.hidden = true;
+    gpuToggle?.classList.remove('on');
+    await updateSettings({ executionProvider: 'wasm' });
+    lastStart?.();
+  });
 
   initCopyButton();
 
@@ -228,6 +244,8 @@ function onExtractArticleClick(): void {
 }
 
 async function extractArticle(): Promise<void> {
+  lastStart = () => void extractArticle();
+  errorActions.hidden = true;
   setUIState('loading');
   setStatus('loading', 'Starting read-aloud stream...');
   try {
@@ -274,6 +292,8 @@ function onGenerateClick(): void {
 }
 
 async function generate(): Promise<void> {
+  lastStart = () => void generate();
+  errorActions.hidden = true;
   const text = textInput ? textInput.value.trim() : '';
   if (!text) { setStatus('idle', 'Enter some text first'); return; }
   if (uiState === 'loading' || uiState === 'playing') return;
@@ -430,7 +450,12 @@ function handleMessages(message: Record<string, unknown>): boolean {
 
   switch (message.type) {
     case MSG.STATUS_MODEL_LOADING:
-      setStatus('loading', `Downloading ${message.model} model… first time only`);
+      if (message.stage === 'ready') {
+        if (uiState === 'idle') setStatus('idle', 'Voice ready');
+        else setStatus('generating', 'Synthesizing speech…');
+      } else {
+        setStatus('loading', message.stage === 'initializing' ? 'Loading voice…' : 'Preparing voice model…');
+      }
       break;
     case MSG.STATUS_GENERATING:
       setUIState('loading');
@@ -457,9 +482,18 @@ function handleMessages(message: Record<string, unknown>): boolean {
       setStatus('error', `Error: ${message.error}`);
       recordError('popup', String(message.error || 'Unknown error'));
       setPhase('error', { message: String(message.error || 'Unknown error') });
+      errorActions.hidden = !lastStart;
       break;
     case MSG.STATUS_PROGRESS:
-      updateProgress(Number(message.percent || 0));
+      // A visibly progressing download is not a hang: keep the safety timeout from firing.
+      clearGenerationTimeout();
+      setStatus('loading', formatDownloadStatus({
+        percent: Number(message.percent) || 0,
+        loadedBytes: Number(message.loadedBytes) || 0,
+        totalBytes: Number(message.totalBytes) || 0,
+        etaSec: typeof message.etaSec === 'number' ? message.etaSec : null
+      }));
+      updateProgress(Number(message.percent) || 0);
       break;
   }
   return false;

@@ -7,11 +7,12 @@ import { MSG } from '../shared/constants.js';
 import { extractSelection } from './extractor/index.js';
 import { extractMappedArticle, BlockIterator, type ExtractedBlock } from './extractor/dom-mapper.js';
 import { highlightSentence, highlightElement, highlightWord, clearAll, setMappedBlocks, setHighlightRoot } from './highlighter.js';
-import { initInPageUI, showMiniPlayer, updateMiniPlayerState, hideMiniPlayer, showReloadToast, teardownInPageUI, setCurrentSpeed } from './in-page-ui.js';
+import { initInPageUI, showMiniPlayer, updateMiniPlayerState, hideMiniPlayer, showReloadToast, showInPageToast, teardownInPageUI, setCurrentSpeed } from './in-page-ui.js';
 import { getSettings, updateSettings, onSettingsChanged } from '../shared/storage.js';
 import { isExtensionValid } from '../shared/messaging.js';
 import { splitIntoSentences } from '../shared/sentence-splitter.js';
 import { log } from '../shared/logger.js';
+import { formatDownloadStatus } from '../shared/load-progress.js';
 
 log('content', 'log', 'Content script loaded on', location.hostname);
 
@@ -258,6 +259,30 @@ function ttsMessageHandler(
     case MSG.STATUS_PLAYING:
       showMiniPlayer();
       updateMiniPlayerState({ isPlaying: true });
+      sendResponse({ ok: true });
+      return false;
+
+    case MSG.STATUS_PROGRESS:
+      showInPageToast(
+        formatDownloadStatus({
+          percent: Number(message.percent) || 0,
+          loadedBytes: Number(message.loadedBytes) || 0,
+          totalBytes: Number(message.totalBytes) || 0,
+          etaSec: typeof message.etaSec === 'number' ? message.etaSec : null
+        }),
+        15_000
+      );
+      sendResponse({ ok: true });
+      return false;
+
+    case MSG.STATUS_MODEL_LOADING:
+      showInPageToast(message.stage === 'ready' ? 'Voice ready' : 'Loading voice…', message.stage === 'ready' ? 2000 : 15_000);
+      sendResponse({ ok: true });
+      return false;
+
+    case MSG.STATUS_ERROR:
+      hideMiniPlayer();
+      showInPageToast(`TTS Studio error: ${String(message.error || 'unknown error')}`);
       sendResponse({ ok: true });
       return false;
 
