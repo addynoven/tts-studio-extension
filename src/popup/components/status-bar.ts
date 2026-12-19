@@ -15,7 +15,7 @@ export type StatusState = 'idle' | 'loading' | 'generating' | 'playing' | 'pause
  */
 export function setStatus(state: StatusState, text: string): void {
   statusDot.className = 'status-dot ' + state;
-  statusText.textContent = text;
+  renderStatusText(text);
 
   const showProgress = state === 'loading' || state === 'generating';
   progressWrap.classList.toggle('visible', showProgress);
@@ -30,6 +30,30 @@ export function setStatus(state: StatusState, text: string): void {
     waveform.classList.add('playing');
   } else {
     waveform.classList.remove('playing');
+  }
+}
+
+/**
+ * Long download messages ("Downloading voice model (first time only) 4 / 88 MB, 5%")
+ * are split so the numbers sit in their own right-aligned, steady column
+ * instead of wrapping mid-sentence.
+ */
+const SIZE_RE = /^(.*?)\s*(\d+(?:\.\d+)?\s*\/\s*\d+(?:\.\d+)?\s*MB),?\s*(\d+%)?\s*$/;
+
+function renderStatusText(text: string): void {
+  const m = SIZE_RE.exec(text);
+  if (!m) { statusText.textContent = text; return; }
+  const main = document.createElement('span');
+  main.textContent = m[1].replace(/\s*\(first time only\)/i, '');
+  const meta = document.createElement('span');
+  meta.className = 'status-meta';
+  meta.textContent = [m[2].replace(/\s+/g, ' '), m[3]].filter(Boolean).join(' · ');
+  statusText.replaceChildren(main, meta);
+  if (/first time only/i.test(m[1])) {
+    const note = document.createElement('small');
+    note.className = 'status-note';
+    note.textContent = 'First time only. After this it starts instantly.';
+    statusText.append(note);
   }
 }
 

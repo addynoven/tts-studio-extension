@@ -8,140 +8,117 @@
 </head>
 <body data-model="kokoro">
 
-  <!-- Header -->
-  <header class="header">
-    <div class="brand">
-      <div class="brand-mark" aria-hidden="true">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-          <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
-          <path d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07"></path>
-        </svg>
-      </div>
-      <h1 class="brand-name">TTS Studio</h1>
-      <span class="offline-badge" title="Everything runs on your device">Private</span>
-    </div>
-    <div class="header-actions">
-      <button class="icon-btn" id="btnOptions" title="Settings" aria-label="Settings">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <header class="top">
+    <span class="wordmark">
+      <svg class="wordmark-glyph" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+        <path d="M4 10v4M8 7v10M12 4v16M16 8v8M20 11v2"></path>
+      </svg>
+      TTS Studio
+    </span>
+    <button class="icon-btn" id="btnOptions" type="button" title="Settings" aria-label="Settings">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
           <circle cx="12" cy="12" r="3"></circle>
           <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
         </svg>
-      </button>
-    </div>
+    </button>
   </header>
 
-  <!-- Status: always visible at the top -->
-  <section class="status-bar" role="status" aria-live="polite">
-    <div class="status-indicator">
-      <div class="status-dot" id="statusDot" aria-hidden="true"></div>
-      <span class="status-text" id="statusText">Ready</span>
-      <div class="waveform" id="waveform" aria-hidden="true">
-        <div class="waveform-bar"></div>
-        <div class="waveform-bar"></div>
-        <div class="waveform-bar"></div>
-        <div class="waveform-bar"></div>
-        <div class="waveform-bar"></div>
-      </div>
-    </div>
-    <div class="progress-wrap" id="progressWrap" aria-hidden="true">
-      <div class="progress-fill indeterminate" id="progressFill"></div>
-    </div>
-    <!-- Error recovery (shown only after a failed model load / synthesis) -->
-    <div class="error-actions" id="errorActions" hidden>
-      <button class="btn-link" id="btnRetry" type="button">Try again</button>
-      <button class="btn-link" id="btnUseSmall" type="button" title="Smaller download, runs on the CPU">Use faster small model</button>
-    </div>
-  </section>
+  <main>
+    <!-- What will be read -->
+    <section class="now" id="pageDeck" aria-label="Current page">
+      <p class="now-meta"><span class="deck-domain" id="deckDomain">This page</span><span class="deck-stats" id="deckStats"></span></p>
+      <h1 class="now-title" id="deckTitle">Checking this page…</h1>
 
-  <main class="popup-content">
-    <!-- Page + primary transport -->
-    <section class="page-deck" id="pageDeck" aria-label="Current page">
-      <div class="deck-top">
-        <span class="deck-domain" id="deckDomain">This page</span>
-        <span class="deck-stats" id="deckStats"></span>
-      </div>
-      <div class="deck-title" id="deckTitle">Checking this page…</div>
-
-      <div class="deck-actions">
-        <button class="btn btn-primary" id="btnExtractArticle" type="button" title="Read this page aloud">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-            <polygon points="5 3 19 12 5 21 5 3"></polygon>
-          </svg>
+      <div class="transport">
+        <button class="btn-play" id="btnExtractArticle" type="button" title="Read this page aloud">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
           <span id="btnExtractArticleLabel">Read this page</span>
         </button>
-        <button class="btn btn-stop" id="btnStop" type="button" disabled title="Stop" aria-label="Stop">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-            <rect x="5" y="5" width="14" height="14" rx="2"></rect>
-          </svg>
+        <button class="btn-stop" id="btnStop" type="button" disabled title="Stop" aria-label="Stop">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"></rect></svg>
         </button>
       </div>
-      <button class="btn-text" id="btnSelected" type="button" title="Read only the text you have highlighted on the page">
-        Read highlighted text instead
-      </button>
+      <button class="link" id="btnSelected" type="button" title="Read only the text you have highlighted on the page">Read highlighted text instead</button>
+
+      <!-- Status: always visible -->
+      <div class="status" role="status" aria-live="polite">
+        <div class="status-line">
+          <span class="status-dot" id="statusDot" aria-hidden="true"></span>
+          <span class="status-text" id="statusText">Ready</span>
+          <span class="waveform" id="waveform" aria-hidden="true"><i class="waveform-bar"></i><i class="waveform-bar"></i><i class="waveform-bar"></i><i class="waveform-bar"></i></span>
+        </div>
+        <div class="progress-wrap" id="progressWrap" aria-hidden="true"><div class="progress-fill indeterminate" id="progressFill"></div></div>
+        <div class="error-actions" id="errorActions" hidden>
+          <button class="chip" id="btnRetry" type="button">Try again</button>
+          <button class="chip" id="btnUseSmall" type="button" title="Smaller download, runs on the CPU">Use the small model</button>
+        </div>
+      </div>
     </section>
 
     <!-- Voice -->
-    <section class="controls-card" aria-label="Voice and speed">
-      <h2 class="card-title">Voice</h2>
-      <nav class="model-tabs" aria-label="Voice engine">
-        <button class="model-tab active" data-model="kokoro" type="button">
-          <span class="model-tab-label">Natural</span>
-          <span class="model-tab-sub">Best quality</span>
-        </button>
-        <button class="model-tab" data-model="native" type="button">
-          <span class="model-tab-label">System</span>
-          <span class="model-tab-sub">Instant start</span>
-        </button>
-      </nav>
-
-      <div class="control-row">
-        <label class="sr-only" for="voiceSelect">Voice</label>
-        <div class="select-wrap">
-          <select id="voiceSelect"></select>
-        </div>
-        <button class="btn btn-ghost" id="btnPreview" type="button" title="Hear a short sample of this voice">Preview</button>
+    <section class="group" aria-labelledby="voiceHeading">
+      <div class="group-head">
+        <h2 class="group-title" id="voiceHeading">Voice</h2>
+        <nav class="model-tabs" aria-label="Voice engine">
+          <button class="model-tab active" data-model="kokoro" type="button" title="Neural voice, best quality">
+            <span class="model-tab-label">Natural</span><span class="model-tab-sub">Best quality</span>
+          </button>
+          <button class="model-tab" data-model="native" type="button" title="Your system voices, instant start">
+            <span class="model-tab-label">System</span><span class="model-tab-sub">Instant</span>
+          </button>
+        </nav>
       </div>
 
-      <div class="control-row">
-        <label class="control-label" for="speedSlider">Speed</label>
+      <div class="voice-row">
+        <label class="sr-only" for="voiceSelect">Voice</label>
+        <div class="select-wrap"><select id="voiceSelect"></select></div>
+        <button class="btn-quiet" id="btnPreview" type="button" title="Hear a short sample of this voice">
+          <svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"></polygon></svg>
+          Preview
+        </button>
+      </div>
+
+      <div class="speed">
+        <div class="speed-head">
+          <label class="group-label" for="speedSlider">Speed</label>
+          <span class="speed-val" id="speedVal" aria-live="off">1×</span>
+          <button class="link link-sm" id="btnSpeedReset" type="button" title="Reset speed to 1×" aria-label="Reset speed to 1×">Reset</button>
+        </div>
         <input type="range" id="speedSlider" min="0.5" max="2.5" step="0.05" value="1.0" />
-        <span class="speed-val" id="speedVal" aria-live="off">1×</span>
-        <button class="btn-link" id="btnSpeedReset" type="button" title="Reset speed to 1×" aria-label="Reset speed to 1×">1×</button>
+        <div class="speed-scale" aria-hidden="true"><span>0.5×</span><span>1×</span><span>1.5×</span><span>2×</span><span>2.5×</span></div>
       </div>
     </section>
 
-    <!-- Advanced (collapsed) -->
-    <details class="advanced">
-      <summary class="advanced-summary">
-        <span>Advanced</span>
-        <svg class="chevron-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <polyline points="6 9 12 15 18 9"></polyline>
-        </svg>
+    <!-- More -->
+    <details class="more">
+      <summary>
+        <span>More options</span>
+        <svg class="chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
       </summary>
-      <div class="advanced-body">
-        <div class="control-row">
-          <span class="control-label" id="gpuLabel">Use graphics card (WebGPU)</span>
+      <div class="more-body">
+        <div class="setting">
+          <span class="setting-text"><span id="gpuLabel">Use graphics card</span><small>Faster natural voice. Turn off if speech stalls.</small></span>
           <div class="toggle on" id="gpuToggle" role="switch" aria-checked="true" aria-labelledby="gpuLabel" tabindex="0"></div>
         </div>
 
         <div class="field">
-          <label class="control-label" for="textInput">Read your own text</label>
-          <div class="textarea-wrap">
-            <textarea id="textInput" placeholder="Type or paste text here…" spellcheck="false"></textarea>
-            <div class="char-count"><span id="charCount">0</span> characters</div>
+          <label class="group-label" for="textInput">Read your own text</label>
+          <textarea id="textInput" placeholder="Type or paste text here…" spellcheck="false"></textarea>
+          <div class="field-foot">
+            <span class="char-count"><span id="charCount">0</span> characters</span>
+            <button class="btn-quiet" id="btnGenerate" type="button">
+              <svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"></polygon></svg>
+              <span id="btnGenerateLabel">Read this text</span>
+            </button>
           </div>
-          <button class="btn btn-secondary" id="btnGenerate" type="button">
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-              <polygon points="5 3 19 12 5 21 5 3"></polygon>
-            </svg>
-            <span id="btnGenerateLabel">Read this text</span>
-          </button>
         </div>
 
-        <button class="btn-text" id="btnDebug" type="button" aria-pressed="false">Show diagnostics log</button>
+        <button class="link link-sm" id="btnDebug" type="button" aria-pressed="false">Show diagnostics log</button>
       </div>
     </details>
   </main>
+
+  <footer class="foot">Runs entirely on this device. Nothing you read leaves your browser.</footer>
 
   <script type="module" src="./index.js"></script>
 </body>
