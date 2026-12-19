@@ -1,7 +1,7 @@
 # 🎙️ TTS Studio — Production Workstation (v1.5.0)
 
 > **Studio-grade, privacy-first Text-to-Speech inside Google Chrome.**  
-> Powered by **Kokoro-82M** with WebGPU acceleration and **Instant Native OS** speech. 100% offline, zero cloud calls, zero telemetry.
+> Powered by **Kokoro-82M** with WebGPU acceleration and **Instant Native OS** speech. 100% offline after a one-time voice-model download (about 325 MB for WebGPU, 88 MB for CPU) from Hugging Face; zero telemetry.
 
 ---
 
@@ -74,8 +74,8 @@
 
 ### 1. Build from Source
 ```bash
-git clone <repo-url>
-cd extension
+git clone https://github.com/addynoven/tts-studio-extension.git
+cd tts-studio-extension
 npm install
 npm run build
 ```
@@ -84,7 +84,7 @@ npm run build
 1. Open Google Chrome and navigate to `chrome://extensions/`.
 2. Toggle **Developer mode** on (top-right corner).
 3. Click **Load unpacked** (top-left).
-4. Select the `extension/dist/` directory.
+4. Select the `dist/` directory inside the cloned repo.
 
 ### 3. Packaging for Chrome Web Store / Release
 To generate a production-ready ZIP archive ready for Chrome Web Store upload or GitHub release:
@@ -124,7 +124,7 @@ src/
 
 ## 🧪 Quality & Test Verification
 
-- **Tests**: `npm run test` $\rightarrow$ **20 test suites, 185 tests passing**.
+- **Tests**: `npm run test` $\rightarrow$ **22 test suites, 207 tests passing**.
 - **Typecheck**: `npm run typecheck` $\rightarrow$ **TypeScript strict mode, 0 errors**.
 - **Linter**: `npm run lint` $\rightarrow$ **ESLint, 0 warnings, 0 errors**.
 - **Build**: `npm run build` $\rightarrow$ **Vite production bundle in `dist/`**.
