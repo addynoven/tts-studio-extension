@@ -476,6 +476,9 @@ function handleMessages(message: Record<string, unknown>): boolean {
         setStatus('loading', message.stage === 'initializing' ? 'Loading voice…' : 'Preparing voice model…');
       }
       break;
+    case MSG.STATUS_ENGINE_FALLBACK:
+      setStatus(uiState === 'playing' ? 'playing' : 'generating', 'GPU stopped: using the slower CPU voice for now');
+      break;
     case MSG.STATUS_GENERATING:
       setUIState('loading');
       setStatus('generating', 'Synthesizing speech…');

@@ -123,6 +123,15 @@ let streamActive = false;
 let currentBlockIndex = 0;
 let streamEpoch = 0;
 
+/**
+ * Start a new stream epoch. All tabs share one audio engine, so epochs are time-based:
+ * a counter per page would let audio made for one tab pass as another tab's.
+ */
+function nextEpoch(): number {
+  streamEpoch = Math.max(streamEpoch + 1, Date.now());
+  return streamEpoch;
+}
+
 export const clickTrackLogs: string[] = [];
 
 export function recordTrackEvent(eventType: string, details: Record<string, unknown>): void {
@@ -280,6 +289,11 @@ function ttsMessageHandler(
       sendResponse({ ok: true });
       return false;
 
+    case MSG.STATUS_ENGINE_FALLBACK:
+      showInPageToast('The GPU voice engine stopped, so speech is on the CPU and will be slower. The GPU will be tried again soon.', 8000);
+      sendResponse({ ok: true });
+      return false;
+
     case MSG.STATUS_ERROR:
       hideMiniPlayer();
       showInPageToast(`TTS Studio error: ${String(message.error || 'unknown error')}`);
@@ -395,8 +409,7 @@ function seekToBlock(targetIndex: number, startCharOffset = 0): void {
   if (!streamIterator) return;
   streamActive = true;
   const clampedIndex = Math.max(0, Math.min(targetIndex, streamIterator.totalBlocks - 1));
-  streamEpoch++;
-  const thisEpoch = streamEpoch;
+  const thisEpoch = nextEpoch();
   currentBlockIndex = clampedIndex;
   streamIterator.seek(clampedIndex);
   safeSendBackground(MSG.STREAM_SEEK, { blockIndex: clampedIndex, epoch: thisEpoch });
@@ -435,8 +448,7 @@ function handleStreamStart(startIndex = 0): void {
   clearAll();
   streamIterator = new BlockIterator();
   streamActive = true;
-  streamEpoch++;
-  const thisEpoch = streamEpoch;
+  const thisEpoch = nextEpoch();
 
   if (startIndex > 0 && startIndex < streamIterator.totalBlocks) {
     streamIterator.seek(startIndex);

@@ -90,6 +90,24 @@ function splitLongSentence(sentence: string, maxLen: number): string[] {
   return parts;
 }
 
+/** Longest first chunk when speech should start quickly (about 4 seconds of audio). */
+const QUICK_START_CHARS = 60;
+/** Do not leave a tail shorter than this: it would sound chopped. */
+const MIN_TAIL_CHARS = 20;
+
+/**
+ * Like splitTextIntoTTSChunks, but with a short first chunk. Audio only plays once a
+ * whole chunk is synthesized, so a short one makes a click or a new start respond sooner.
+ */
+export function splitForQuickStart(text: string, maxChars = 140): string[] {
+  const [first, ...rest] = splitTextIntoTTSChunks(text, maxChars);
+  if (!first) return [];
+  if (first.length < QUICK_START_CHARS + MIN_TAIL_CHARS) return [first, ...rest];
+  const [head] = splitLongSentence(first, QUICK_START_CHARS);
+  const tail = first.slice(head.length).trim();
+  return [head, tail, ...rest];
+}
+
 /**
  * Split text into individual sentences and natural clause chunks under maxChars (default 140).
  * Prevents dynamic shape VRAM exhaustion on WebGPU vocoders and provides smooth highlighting.
