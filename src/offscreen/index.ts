@@ -13,7 +13,7 @@ console.warn = (...args: unknown[]) => {
 };
 
 import { MSG, resolveVoiceForModel } from '../shared/constants.js';
-import { splitTextIntoTTSChunks } from '../shared/sentence-splitter.js';
+import { splitForQuickStart, splitTextIntoTTSChunks } from '../shared/sentence-splitter.js';
 import {
   enqueueChunk,
   enqueuePause,
@@ -32,6 +32,7 @@ import {
 } from './audio/scheduler.js';
 import { loadModel, generateAudio, type TTSResult } from './tts/index.js';
 import { hasGPUAdapter, resetGPUProbe } from './tts/kokoro.js';
+import { GPURecovery, type EngineDevice } from './tts/gpu-recovery.js';
 import { log } from '../shared/logger.js';
 import {
   setPhase,
@@ -72,17 +73,22 @@ async function requestSettings(): Promise<Settings> {
 
 const WORKER_URL = chrome.runtime.getURL('tts-worker/tts-worker.js');
 let worker: Worker | null = null;
+const gpuRecovery = new GPURecovery();
 let nextRequestId = 0;
 const pending = new Map<number, { resolve: (val: TTSResult | { loaded: true }) => void; reject: (err: Error) => void }>();
 
 function getWorker(): Worker {
   if (!worker) {
     worker = new Worker(WORKER_URL, { type: 'module' });
-    worker.onmessage = (e: MessageEvent<{ id: number; type: string; error?: string; percent?: number; loadedBytes?: number; totalBytes?: number; audio?: Float32Array; sampleRate?: number; playbackRate?: number }>) => {
-      const { id, type, error, ...result } = e.data;
+    worker.onmessage = (e: MessageEvent<{ id: number; type: string; error?: string; device?: EngineDevice; percent?: number; loadedBytes?: number; totalBytes?: number; audio?: Float32Array; sampleRate?: number; playbackRate?: number }>) => {
+      const { id, type, error, device, ...result } = e.data;
       if (type === 'progress') {
         reportLoadProgress(result.loadedBytes ?? 0, result.totalBytes ?? 0);
         return;
+      }
+      if (gpuRecovery.report(device)) {
+        log('offscreen', 'warn', 'GPU engine unavailable, speech is running on the CPU');
+        announceFallback();
       }
       const p = pending.get(id);
       if (!p) return;
@@ -130,6 +136,12 @@ function reportLoadProgress(loadedBytes: number, totalBytes: number): void {
   }
 }
 
+/** Tell the page and the popup that speech is running on the slower CPU engine. */
+function announceFallback(): void {
+  toPopup(MSG.STATUS_ENGINE_FALLBACK);
+  toContent(MSG.STATUS_ENGINE_FALLBACK);
+}
+
 function clearWorkerQueue(): void {
   if (worker) {
     try {
@@ -151,8 +163,17 @@ function postToWorker(type: string, payload: Record<string, unknown>): Promise<T
  * was reported so the popup and page do not stay on "Loading voice…".
  */
 async function loadViaWorker(model: string, useGPU = false): Promise<void> {
+  // A worker that has fallen back cannot return to WebGPU, so replace it.
+  const retryingGPU = gpuRecovery.shouldRetry(useGPU);
+  if (retryingGPU) {
+    log('offscreen', 'log', 'Trying the GPU engine again in a fresh worker');
+    terminateWorker();
+    toPopup(MSG.STATUS_MODEL_LOADING, { stage: 'initializing' });
+    toContent(MSG.STATUS_MODEL_LOADING, { stage: 'initializing' });
+  }
   await loadViaWorkerImpl(model, useGPU);
-  if (lastReportedLoadPercent !== -1) {
+  if (retryingGPU && gpuRecovery.onFallback) return; // The fallback notice is already showing.
+  if (retryingGPU || lastReportedLoadPercent !== -1) {
     lastReportedLoadPercent = -1;
     toPopup(MSG.STATUS_MODEL_LOADING, { stage: 'ready' });
     toContent(MSG.STATUS_MODEL_LOADING, { stage: 'ready' });
@@ -171,6 +192,7 @@ async function loadViaWorkerImpl(model: string, useGPU = false): Promise<void> {
       toBackground(MSG.GPU_UNAVAILABLE);
     }
   }
+  gpuRecovery.request(useGPU);
   const wasmPaths = typeof chrome !== 'undefined' && chrome.runtime?.getURL
     ? chrome.runtime.getURL('transformers/')
     : undefined;
@@ -205,6 +227,7 @@ function terminateWorker(): void {
     } catch {}
     worker = null;
   }
+  gpuRecovery.reset();
   for (const [id, p] of pending.entries()) {
     p.reject(new Error('Worker terminated'));
   }
@@ -216,7 +239,10 @@ async function inferViaWorker(model: string, text: string, voice: string, speed:
     const res = await postToWorker('infer', { model, text, voice, speed });
     return res as TTSResult;
   } catch (e) {
-    if ((e as Error)?.message === 'Inference cancelled') {
+    const reason = (e as Error)?.message;
+    // Both are deliberate. After a termination a new worker may already be loading,
+    // so tearing it down here would kill the replacement.
+    if (reason === 'Inference cancelled' || reason === 'Worker terminated') {
       throw e;
     }
     log('offscreen', 'error', 'Worker infer failed:', (e as Error).message);
@@ -308,6 +334,8 @@ interface StreamState {
   ended: boolean;
   synthesizing: boolean;
   schedulerIndex: number;
+  /** Nothing has been synthesized since the last start or seek. */
+  quickStart: boolean;
 }
 
 const stream: StreamState = {
@@ -322,7 +350,8 @@ const stream: StreamState = {
   settings: { model: 'kokoro', voice: 'af_heart', speed: 1, useGPU: true },
   ended: false,
   synthesizing: false,
-  schedulerIndex: 0
+  schedulerIndex: 0,
+  quickStart: true
 };
 
 let initStreamPromise: Promise<void> | null = null;
@@ -588,10 +617,13 @@ chrome.runtime.onMessage.addListener((message) => {
     stream.isPaused = false;
     stream.blockMap.clear();
     stream.schedulerIndex = 0;
+    stream.quickStart = true;
     chunkTexts = [];
     hasAnnouncedPlaying = false;
     toPopup(MSG.STATUS_PLAYING);
     toContent(MSG.STATUS_PLAYING);
+    // A seek is also the moment to go back to the GPU: the user is waiting anyway.
+    if (gpuRecovery.shouldRetry(stream.settings.useGPU)) stream.initialized = false;
     if (!stream.initialized && !initStreamPromise) {
       initStreamPromise = initStream().finally(() => {
         initStreamPromise = null;
@@ -658,7 +690,8 @@ async function handleStreamBuffer(block: StreamBlock): Promise<void> {
 
   log('offscreen', 'log', `Stream buffer received block #${block.index} (epoch ${block.epoch ?? stream.epoch}), len=${block.text.length}`);
   stream.currentBlockIndex = block.index;
-  const subChunks = splitTextIntoTTSChunks(block.text, 140);
+  const subChunks = stream.quickStart ? splitForQuickStart(block.text, 140) : splitTextIntoTTSChunks(block.text, 140);
+  stream.quickStart = false;
   for (const sub of subChunks) {
     stream.textBuffer.push({ index: block.index, text: sub, epoch: block.epoch ?? stream.epoch });
   }
@@ -685,6 +718,7 @@ async function initStream(): Promise<void> {
   stream.audioQueue = [];
   stream.blockMap = new Map();
   stream.schedulerIndex = 0;
+  stream.quickStart = true;
   if (stream.epoch === 0) {
     stream.epoch = ++currentGenerationId;
   }
@@ -776,6 +810,10 @@ async function streamSynthesisPump(): Promise<void> {
   } finally {
     stream.synthesizing = false;
   }
+
+  // A seek happened meanwhile and its first block is still on the way: that block
+  // restarts the pump, so do not ask the page for the one after it.
+  if (stream.epoch !== pumpEpoch && stream.textBuffer.length === 0 && !stream.ended) return;
 
   // Continue stream pump: ALWAYS runs after try/finally to never stall pipeline!
   if (stream.active && !stream.isPaused) {

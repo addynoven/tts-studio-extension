@@ -5,6 +5,7 @@
 
 import { MSG } from '../shared/constants.js';
 import { sendToOffscreen } from './offscreen-manager.js';
+import { claimReadingTab } from './reading-tab.js';
 import { speakNative, stopNative } from './native-tts.js';
 import { getSettings } from '../shared/storage.js';
 import { defaultVoiceForModel, resolveVoiceForModel } from '../shared/constants.js';
@@ -121,6 +122,7 @@ async function handleMenuClick(info: chrome.contextMenus.OnClickData): Promise<v
           }
         });
       } else {
+        if (tab?.id) await claimReadingTab(tab.id);
         sendToOffscreen({
           target: 'offscreen',
           type: MSG.TTS_GENERATE,

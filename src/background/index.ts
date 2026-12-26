@@ -10,6 +10,7 @@ import { initContextMenus } from './context-menus.js';
 import { initCommands } from './commands.js';
 import { initStateSync } from './state-manager.js';
 import { speakNative, stopNative, pauseNative, isNativeSpeaking, skipForwardNative, skipBackwardNative } from './native-tts.js';
+import { claimReadingTab, getReadingTab, releaseReadingTab } from './reading-tab.js';
 import { log } from '../shared/logger.js';
 import { setModuleStatus, recordError } from '../shared/state-tracker.js';
 import { getSettings, onSettingsChanged, updateSettings } from '../shared/storage.js';
@@ -72,24 +73,50 @@ async function prewarmEngine(): Promise<void> {
   sendToOffscreen({ target: 'offscreen', type: MSG.TTS_PREWARM, model: 'kokoro', useGPU });
 }
 
-// ── Helper: forward to active tab's content script ─────────────────────────
+// ── Helpers: forward to content scripts ────────────────────────────────────
 
-export function forwardToContent(message: Record<string, unknown>): void {
-  chrome.tabs.query({ active: true, currentWindow: true }).then((tabs) => {
-    const tab = tabs[0];
-    if (tab?.id) {
-      chrome.tabs.sendMessage(tab.id, { ...message, _forwarded: true }).catch(() => {});
-    }
-  });
+function sendToTab(tabId: number, message: Record<string, unknown>): void {
+  chrome.tabs.sendMessage(tabId, { ...message, _forwarded: true }).catch(() => {});
 }
+
+async function getActiveTabId(): Promise<number | undefined> {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  return tab?.id;
+}
+
+/** Forward to the tab being read, or to the active tab when nothing is being read. */
+export async function forwardToContent(message: Record<string, unknown>): Promise<void> {
+  const tabId = (await getReadingTab()) ?? (await getActiveTabId());
+  if (tabId) sendToTab(tabId, message);
+}
+
+/** Hand playback to a tab, and tell the tab that was being read before that it is over. */
+async function startReadingTab(tabId: number | undefined): Promise<void> {
+  if (!tabId) return;
+  const previous = await claimReadingTab(tabId);
+  if (previous) sendToTab(previous, { type: MSG.STATUS_DONE });
+}
+
+chrome.tabs.onRemoved?.addListener((tabId) => {
+  void releaseReadingTab(tabId);
+});
 
 // ── Message router ─────────────────────────────────────────────────────────
 
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message._forwarded) return false;
 
   setModuleStatus('bg', 'active');
   log('bg', 'log', 'Received:', message.type || '(no type)', '| target:', message.target || '(no target)');
+
+  // ── A page or the popup starts reading → remember which tab it is ──
+  if (sender?.tab?.id) {
+    if (message.type === MSG.STREAM_SEEK || message.type === MSG.TTS_GENERATE || message.type === MSG.ARTICLE_EXTRACTED) {
+      void startReadingTab(sender.tab.id);
+    }
+  } else if (message.type === MSG.TTS_GENERATE) {
+    void getActiveTabId().then(startReadingTab);
+  }
 
   // ── Offscreen announces it's ready ──
   if (message.type === MSG.OFFSCREEN_READY) {
@@ -146,7 +173,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   // ── Streaming: STATUS_NEED_BLOCK from offscreen → forward to content as REQUEST_BLOCK ──
   if (message.type === MSG.STATUS_NEED_BLOCK) {
     log('bg', 'log', 'Offscreen needs block', message.nextBlockIndex, 'epoch:', message.epoch);
-    forwardToContent({
+    void forwardToContent({
       type: MSG.REQUEST_BLOCK,
       blockIndex: message.nextBlockIndex,
       epoch: message.epoch
@@ -156,8 +183,10 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 
   // ── Streaming: STREAM_START from popup/commands → forward to content ──
   if (message.type === MSG.STREAM_START) {
-    log('bg', 'log', 'STREAM_START received, forwarding to content');
-    forwardToContent(message);
+    log('bg', 'log', 'STREAM_START received, forwarding to the active tab');
+    void getActiveTabId().then((tabId) => {
+      if (tabId) sendToTab(tabId, message);
+    });
     return false;
   }
 
@@ -190,14 +219,14 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         speed: Number(message.speed ?? 1.0),
         onStart: () => {
           chrome.runtime.sendMessage({ target: 'popup', type: MSG.STATUS_PLAYING, _forwarded: true }).catch(() => {});
-          forwardToContent({ type: MSG.STATUS_PLAYING });
+          void forwardToContent({ type: MSG.STATUS_PLAYING });
         },
         onWord: (charIndex, charLength) => {
-          forwardToContent({ type: MSG.HIGHLIGHT_WORD, charIndex, charLength });
+          void forwardToContent({ type: MSG.HIGHLIGHT_WORD, charIndex, charLength });
         },
         onEnd: () => {
           chrome.runtime.sendMessage({ target: 'popup', type: MSG.STATUS_DONE, _forwarded: true }).catch(() => {});
-          forwardToContent({ type: MSG.STATUS_DONE });
+          void forwardToContent({ type: MSG.STATUS_DONE });
         },
         onError: (err) => {
           log('bg', 'error', 'Native TTS speech error:', err);
@@ -208,7 +237,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     } else {
       log('bg', 'log', 'Kokoro neural TTS generate requested, routing to offscreen');
       stopNative();
-      forwardToContent({ type: MSG.STATUS_PLAYING });
+      void forwardToContent({ type: MSG.STATUS_PLAYING });
       sendToOffscreen({
         target: 'offscreen',
         type: MSG.TTS_GENERATE,
@@ -225,7 +254,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (message.type === MSG.TTS_STOP) {
     stopNative();
     sendToOffscreen({ target: 'offscreen', type: MSG.TTS_STOP });
-    forwardToContent({ type: MSG.TTS_STOP });
+    void forwardToContent({ type: MSG.TTS_STOP });
     chrome.runtime.sendMessage({ target: 'popup', type: MSG.STATUS_DONE, _forwarded: true }).catch(() => {});
     return false;
   }
@@ -250,7 +279,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       return false;
     }
     sendToOffscreen({ target: 'offscreen', type: MSG.TTS_SKIP_FORWARD });
-    forwardToContent({ type: MSG.TTS_SKIP_FORWARD });
+    void forwardToContent({ type: MSG.TTS_SKIP_FORWARD });
     return false;
   }
 
@@ -260,7 +289,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       return false;
     }
     sendToOffscreen({ target: 'offscreen', type: MSG.TTS_SKIP_BACKWARD });
-    forwardToContent({ type: MSG.TTS_SKIP_BACKWARD });
+    void forwardToContent({ type: MSG.TTS_SKIP_BACKWARD });
     return false;
   }
 
@@ -292,7 +321,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   // ── Offscreen → content script (highlighting) ──
   if (message.target === 'content') {
     log('bg', 'log', 'Forwarding to content:', message.type);
-    forwardToContent(message);
+    void forwardToContent(message);
     return false;
   }
 

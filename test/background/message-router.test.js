@@ -115,6 +115,45 @@ describe('background message router', () => {
     );
   });
 
+  describe('reading tab', () => {
+    const wait = () => new Promise(r => setTimeout(r, 10));
+    const sentTo = (tabId, type) =>
+      chrome.tabs.sendMessage.mock.calls.filter(([id, m]) => id === tabId && m.type === type).length;
+
+    beforeEach(async () => {
+      await chrome.storage.session.remove('tts_reading_tab');
+    });
+
+    it('asks the tab being read for the next block, not the active tab', async () => {
+      messageHandler({ type: MSG.STREAM_SEEK, blockIndex: 0, epoch: 7 }, { tab: { id: 42 } }, vi.fn());
+      messageHandler({ type: MSG.STATUS_NEED_BLOCK, nextBlockIndex: 1, epoch: 7 }, {}, vi.fn());
+      messageHandler({ target: 'content', type: MSG.HIGHLIGHT_BLOCK, blockIndex: 0, epoch: 7 }, {}, vi.fn());
+      await wait();
+      expect(sentTo(42, MSG.REQUEST_BLOCK)).toBe(1);
+      expect(sentTo(42, MSG.HIGHLIGHT_BLOCK)).toBe(1);
+      expect(sentTo(1, MSG.REQUEST_BLOCK)).toBe(0);
+    });
+
+    it('remembers the tab after the service worker restarts', async () => {
+      messageHandler({ type: MSG.STREAM_SEEK, blockIndex: 0, epoch: 7 }, { tab: { id: 42 } }, vi.fn());
+      await wait();
+      vi.resetModules();
+      await import('../../src/background/index.js');
+      const restarted = chrome.runtime.onMessage.addListener.mock.calls.at(-1)[0];
+      restarted({ type: MSG.STATUS_NEED_BLOCK, nextBlockIndex: 1, epoch: 7 }, {}, vi.fn());
+      await wait();
+      expect(sentTo(42, MSG.REQUEST_BLOCK)).toBe(1);
+    });
+
+    it('ends reading in the old tab when another tab starts', async () => {
+      messageHandler({ type: MSG.STREAM_SEEK, blockIndex: 0, epoch: 7 }, { tab: { id: 42 } }, vi.fn());
+      messageHandler({ type: MSG.STREAM_SEEK, blockIndex: 0, epoch: 8 }, { tab: { id: 43 } }, vi.fn());
+      await wait();
+      expect(sentTo(42, MSG.STATUS_DONE)).toBe(1);
+      expect(sentTo(43, MSG.STATUS_DONE)).toBe(0);
+    });
+  });
+
   it('routes STATUS_NEED_BLOCK with epoch to content tabs', async () => {
     const msg = { type: MSG.STATUS_NEED_BLOCK, nextBlockIndex: 6, epoch: 42 };
     messageHandler(msg, {}, vi.fn());

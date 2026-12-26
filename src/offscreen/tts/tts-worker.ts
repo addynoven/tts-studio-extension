@@ -12,7 +12,7 @@ console.warn = (...args: unknown[]) => {
 };
 
 import { loadModel, generateAudio, type TTSResult } from './index.js';
-import { configureWasmPaths } from './kokoro.js';
+import { configureWasmPaths, getKokoroDevice } from './kokoro.js';
 
 interface WorkerLoadPayload {
   model: string;
@@ -43,7 +43,7 @@ self.onmessage = async (e: MessageEvent<{ id: number; type: string; [key: string
       const { model, useGPU, wasmPaths } = payload as unknown as WorkerLoadPayload;
       configureWasmPaths(wasmPaths);
       await loadModel(model, (progress) => self.postMessage({ type: 'progress', id, ...progress }), useGPU !== false);
-      self.postMessage({ type: 'loaded', id });
+      self.postMessage({ type: 'loaded', id, device: getKokoroDevice() });
     } catch (err) {
       self.postMessage({ type: 'error', id, error: (err as Error).message });
     }
@@ -76,7 +76,7 @@ async function processQueue(): Promise<void> {
   try {
     const { model, text, voice, speed } = task.payload;
     const result: TTSResult = await generateAudio(model, text, voice, speed);
-    self.postMessage({ type: 'result', id: task.id, ...result });
+    self.postMessage({ type: 'result', id: task.id, device: getKokoroDevice(), ...result });
   } catch (err) {
     self.postMessage({ type: 'error', id: task.id, error: (err as Error).message });
   }
